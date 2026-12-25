@@ -1,0 +1,87 @@
+import numpy as np
+import pandas as pd
+import plotly.express as px
+import yfinance as yf
+
+ticker = input("Enter ticker (e.g. JPM or TCS.NS): ").strip().upper()
+years = int(input("Number of years: "))
+benchmark_ticker = '^NSEI' if ticker.endswith('.NS') else '^GSPC'
+
+tickers = [ticker]
+end_date = pd.Timestamp.today().normalize()
+start_date = end_date - pd.DateOffset(years=years)
+
+data = yf.download(tickers, start = start_date, end = end_date)['Close']
+benchmark = yf.download(benchmark_ticker, start = start_date, end = end_date)['Close']
+
+# Keep only the dates both have
+both = data.join(benchmark.squeeze().rename('benchmark'), how='inner').dropna()
+if len(both) < 60:
+    raise SystemExit("Not enough data. Check the ticker.")
+data, benchmark = both[tickers], both['benchmark']
+
+px.line(data, title = f'Closing Price of {ticker}').show()
+
+simple_returns = data.pct_change()
+simple_returns = simple_returns.dropna()
+
+log_returns = np.log(data/data.shift(1))
+log_returns = log_returns.dropna()
+
+weights = np.array([1.0])
+portfolio_simple_returns = simple_returns.dot(weights)
+portfolio_log_returns = log_returns.dot(weights)
+
+annualized_simple_return = ((1 + portfolio_simple_returns.mean()) ** 252) - 1
+annualized_log_return = portfolio_log_returns.mean() * 252
+
+daily_volatility = np.std(portfolio_simple_returns)
+annual_volatility = daily_volatility * np.sqrt(252)
+
+benchmark = benchmark.pct_change()
+benchmark = benchmark.dropna()
+
+portfolio_returns = portfolio_simple_returns.to_numpy().flatten()
+benchmark_return = benchmark.to_numpy().flatten()
+
+cov_matrix = np.cov(portfolio_returns, benchmark_return)
+beta = cov_matrix[0,1]/cov_matrix[1,1]
+
+risk_free_rate = 0.07
+alpha = (np.mean(portfolio_simple_returns) - risk_free_rate/252) - beta * (np.mean(benchmark) - risk_free_rate/252)
+alpha = alpha * 252
+
+negative_returns = portfolio_simple_returns[portfolio_simple_returns < 0]
+downside_deviation = np.std(negative_returns)
+downside_deviation = downside_deviation * np.sqrt(252)
+
+sharpe_ratio = (annualized_simple_return - risk_free_rate)/annual_volatility
+sortino_ratio = (annualized_simple_return - risk_free_rate)/downside_deviation
+
+cumulative_simple_returns = (1 + portfolio_simple_returns).cumprod()
+max_drawdown = ((cumulative_simple_returns.cummax() - cumulative_simple_returns)/cumulative_simple_returns.cummax()).max()
+
+calmar_ratio = annualized_simple_return/max_drawdown
+treynor_ratio = (annualized_simple_return - risk_free_rate)/beta
+
+portfolio_value = 1000000
+var_90 = np.percentile(portfolio_simple_returns, 10) * portfolio_value
+var_95 = np.percentile(portfolio_simple_returns, 5) * portfolio_value
+var_99 = np.percentile(portfolio_simple_returns, 1) * portfolio_value
+c_var = portfolio_simple_returns[portfolio_simple_returns <= np.percentile(portfolio_simple_returns, 5)].mean()
+c_var = c_var * portfolio_value
+
+results = {
+    'Annualized simple return': annualized_simple_return,
+    'Annualized log return': annualized_log_return,
+    'Annual volatility': annual_volatility,
+    'Beta': beta, 'Alpha': alpha,
+    'Sharpe ratio': sharpe_ratio, 'Sortino ratio': sortino_ratio,
+    'Max drawdown': max_drawdown, 'Calmar ratio': calmar_ratio,
+    'Treynor ratio': treynor_ratio,
+    'VaR 90': var_90, 'VaR 95': var_95, 'VaR 99': var_99,
+    'Expected shortfall 95': c_var,
+}
+print(f"\n{ticker} vs {benchmark_ticker}, last {years} year(s)")
+for name, value in results.items():
+    print(f"{name:26}: {value:,.4f}")
